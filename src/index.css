@@ -1,0 +1,24 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: #14181a;
+  color: #e6ecc9;
+  -webkit-font-smoothing: antialiased;
+  overscroll-behavior: none;
+  touch-action: manipulation;
+}
+
+/* Keep the canvas crisp for the pixel-ish aesthetic. */
+canvas {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
