@@ -134,6 +134,7 @@ function createGame() {
     quest: { mode: 'pickup', entity: null, spawnTimer: 2.0 },
     dropoffCount: 0,
     carrying: false,
+    bonusPending: 0, // brief beat after the 3rd fare before the bonus starts
     // scoring / lives
     score: 0,
     lives: 3,
@@ -211,6 +212,7 @@ function startBonus(g) {
     awarded: 0,
     resultTimer: 0,
     flash: 0,
+    autoStop: 3.2, // safety timer so the round self-resolves without input
   }
 }
 
@@ -266,6 +268,17 @@ function updatePlaying(g, dt, audio) {
   g.baseSpeed = 95 + Math.min(120, g.elapsed * 2.4)
   g.speed = g.baseSpeed + g.speedBoost
   g.roadOffset = (g.roadOffset + g.speed * dt) % 40
+
+  // Short beat between the 3rd fare and the gas-station bonus so the delivery
+  // visibly registers before the slot machine takes over the screen.
+  if (g.bonusPending > 0) {
+    g.bonusPending -= dt
+    if (g.bonusPending <= 0) {
+      g.bonusPending = 0
+      startBonus(g)
+      return
+    }
+  }
 
   if (g.squash !== 0) g.squash = lerp(g.squash, 0, clamp(dt * 12, 0, 1))
   g.playerX = lerp(g.playerX, laneCenter(g.playerLane), clamp(dt * 14, 0, 1))
@@ -336,8 +349,8 @@ function updateQuest(g, dt, audio) {
       burst(g, laneCenter(e.lane), e.y, COL.light, 20, 150)
       audio && audio.chaching()
       if (g.dropoffCount % 3 === 0) {
-        startBonus(g)
-        return
+        // Delay the bonus a beat so this third fare's +100 lands on screen.
+        g.bonusPending = 0.9
       }
     }
   } else if (e.y > H + 30) {
@@ -398,6 +411,15 @@ function updateBonus(g, dt, audio) {
     if (r.spinning) r.pos += r.speed * dt
   }
   updateEffects(g, dt)
+  // Safety net: if the player never taps STOP (e.g. the button was hard to
+  // reach), auto-stop a reel so the round always resolves and control returns.
+  if (bo.stopIndex < 3) {
+    bo.autoStop -= dt
+    if (bo.autoStop <= 0) {
+      stopReel(g, audio)
+      bo.autoStop = 1.8
+    }
+  }
   if (bo.stopIndex >= 3) {
     bo.resultTimer -= dt
     if (bo.resultTimer <= 0) {
@@ -448,6 +470,7 @@ function drawGame(ctx, g) {
     drawParticles(ctx, g)
     drawPopups(ctx, g)
     if (g.carrying) drawPassengerBadge(ctx)
+    drawFareProgress(ctx, g)
     if (g.invuln > 0 && g.phase === 'playing') drawGrace(ctx, g)
   }
 
@@ -758,6 +781,29 @@ function drawPassengerBadge(ctx) {
   ctx.restore()
 }
 
+function drawFareProgress(ctx, g) {
+  // Three pips in the top-right showing progress toward the next gas-station
+  // bonus (every 3rd fare). While the bonus is pending, all three read as full
+  // so the third delivery is unmistakable before the slot machine appears.
+  const filled = g.bonusPending > 0 ? 3 : g.dropoffCount % 3
+  const n = 3
+  const r = 3.5
+  const gap = 12
+  const y = 12
+  const x0 = W - 12 - (n - 1) * gap
+  ctx.lineWidth = 2
+  ctx.strokeStyle = COL.ink
+  for (let i = 0; i < n; i++) {
+    ctx.beginPath()
+    ctx.arc(x0 + i * gap, y, r, 0, Math.PI * 2)
+    if (i < filled) {
+      ctx.fillStyle = COL.light
+      ctx.fill()
+    }
+    ctx.stroke()
+  }
+}
+
 function drawGrace(ctx, g) {
   // Blink the car area faintly while invulnerable after a crash.
   if (Math.floor(g.invuln * 8) % 2 === 0) return
@@ -959,6 +1005,13 @@ export default function HighwayHitchhiker() {
 
     const applyInput = (a) => {
       const audio = audioRef.current
+      // During the bonus round, ANY control (◀ ▶ or STOP / space) stops a reel,
+      // so the on-screen buttons never appear "dead" and the player can't get
+      // stuck if the middle button is awkward to reach.
+      if (g.phase === 'bonus') {
+        stopReel(g, audio)
+        return
+      }
       if (a === 'left' || a === 'right') {
         if (g.phase !== 'playing') return
         const nl = clamp(g.playerLane + (a === 'left' ? -1 : 1), 0, LANES - 1)
@@ -967,8 +1020,6 @@ export default function HighwayHitchhiker() {
           g.squash = 0.35
           audio && audio.move()
         }
-      } else if (a === 'action') {
-        if (g.phase === 'bonus') stopReel(g, audio)
       }
     }
 
@@ -1081,10 +1132,10 @@ export default function HighwayHitchhiker() {
   }
 
   return (
-    <div className="min-h-full w-full flex flex-col items-center justify-center bg-[#14181a] py-4 px-2 select-none">
+    <div className="h-[100dvh] w-full flex flex-col items-center justify-center bg-[#14181a] overflow-hidden py-2 px-2 select-none">
       <div
-        className="relative rounded-[22px] p-3 shadow-2xl"
-        style={{ background: '#1f2a24', maxWidth: 340, width: '100%' }}
+        className="relative rounded-[22px] p-3 shadow-2xl flex flex-col"
+        style={{ background: '#1f2a24', maxWidth: '100%' }}
       >
         {/* Bezel top: title + mute */}
         <div className="flex items-center justify-between px-1 pb-2">
@@ -1117,10 +1168,18 @@ export default function HighwayHitchhiker() {
           </div>
         </div>
 
-        {/* Screen + overlays */}
+        {/* Screen + overlays. Height-driven so the whole console (HUD + screen
+            + controls) always fits the viewport and the buttons stay reachable,
+            even with a mobile browser's dynamic toolbars (100dvh). */}
         <div
-          className="relative rounded-lg overflow-hidden"
-          style={{ aspectRatio: `${W} / ${H}`, background: COL.screen }}
+          className="relative rounded-lg overflow-hidden self-center"
+          style={{
+            aspectRatio: `${W} / ${H}`,
+            height: `min(calc(100dvh - 208px), calc((100vw - 40px) * ${H / W}), ${H * (340 / W)}px)`,
+            width: 'auto',
+            maxWidth: '100%',
+            background: COL.screen,
+          }}
         >
           <canvas
             ref={canvasRef}
